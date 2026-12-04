@@ -1,0 +1,15 @@
+{
+  "phase": 1,
+  "genes": ["allocation"],
+  "bots": ["warrior", "archer", "tank", "glass_cannon", "assassin", "novice"],
+  "init_size": 200,
+  "iterations": 3000,
+  "matches": 10,
+  "mutation_k": 3,
+  "batch_size": 32,
+  "threads": 0,
+  "seed": 42,
+  "descriptors": { "bins": 6, "names": ["turns", "avg_distance", "attack_ratio"], "calibrate": false },
+  "coevolution": { "enabled": false, "every_k": 500, "trials": 4 },
+  "history_every": 100
+}

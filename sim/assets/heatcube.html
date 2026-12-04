@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Heat cube · mohny</title>
+<style>
+  :root { color-scheme: light; --ink: #191919; --ink2: #666; --grid: #e7e7e7; --page: #f9f9f9; --border: rgba(11,11,11,.1); }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: #fff; }
+  .wrap { padding: 12px 14px; }
+  h1 { font-size: 15px; margin: 0 0 2px; }
+  .muted { color: var(--ink2); font-size: 12px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 10px 0; }
+  .bar label { display: flex; gap: 6px; align-items: center; color: var(--ink2); font-size: 12px; }
+  select, button, input[type=range] { font: inherit; }
+  select, button { border: 1px solid #d0d0d0; background: #fff; border-radius: 6px; padding: 4px 8px; cursor: pointer; }
+  .main { display: grid; grid-template-columns: minmax(320px, 1fr) 260px; gap: 14px; align-items: start; }
+  @media (max-width: 760px) { .main { grid-template-columns: 1fr; } }
+  canvas { width: 100%; aspect-ratio: 1 / 0.82; max-height: 640px; display: block; border: 1px solid var(--border); border-radius: 8px; cursor: grab; touch-action: none; }
+  canvas.dragging { cursor: grabbing; }
+  .panel { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 12px; line-height: 1.6; }
+  .panel h2 { font-size: 13px; margin: 0 0 6px; }
+  .legend { display: flex; gap: 8px; align-items: stretch; height: 120px; margin-bottom: 10px; }
+  .legend .grad { width: 12px; border-radius: 3px; }
+  .legend .labels { display: flex; flex-direction: column; justify-content: space-between; color: var(--ink2); font-size: 11px; }
+  .slice { margin-top: 14px; }
+  .grid { display: inline-grid; gap: 2px; margin-top: 6px; }
+  .cell { width: 40px; height: 40px; border-radius: 4px; display: flex; align-items: center; justify-content: center; font-size: 10px; cursor: pointer; font-variant-numeric: tabular-nums; }
+  .cell.empty { background: var(--page); border: 1px solid var(--grid); cursor: default; }
+  .cell.sel { outline: 2px solid var(--ink); outline-offset: 1px; }
+  .ylab, .xlab { font-size: 10px; color: var(--ink2); display: flex; align-items: center; justify-content: center; font-variant-numeric: tabular-nums; }
+  .tip { position: fixed; pointer-events: none; background: #fff; border: 1px solid var(--border); box-shadow: 0 4px 16px rgba(0,0,0,.12);
+         border-radius: 6px; padding: 6px 9px; font-size: 12px; white-space: pre-line; max-width: 300px; z-index: 9; }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 0 10px; }
+  .kv span:nth-child(odd) { color: var(--ink2); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 id="title">Heat cube</h1>
+  <div class="muted" id="subtitle"></div>
+  <div class="bar">
+    <label>顏色 <select id="colorMode"><option value="fitness">fitness</option><option value="winrate">勝率(50% 為中性)</option></select></label>
+    <label>不透明度 <input type="range" id="opacity" min="0.15" max="1" step="0.05" value="0.9"></label>
+    <label><input type="checkbox" id="focusSlice"> 立方體只強調目前切片</label>
+    <button id="reset">重設視角</button>
+    <span class="muted">拖曳旋轉;滑過看細節;點選格子選取 elite</span>
+  </div>
+  <div class="main">
+    <div><canvas id="cube"></canvas></div>
+    <div>
+      <div class="panel">
+        <div class="legend"><div class="grad" id="grad"></div><div class="labels"><span id="lgHi"></span><span id="lgMid"></span><span id="lgLo"></span></div>
+          <div class="muted" id="lgNote" style="align-self:center"></div></div>
+        <h2>選取的 elite</h2>
+        <div id="info" class="muted">尚未選取</div>
+      </div>
+    </div>
+  </div>
+  <div class="slice">
+    <div class="bar" style="margin-bottom:0">
+      <strong>二維切片</strong>
+      <label>固定 <select id="sliceDim"></select></label>
+      <label>第 <select id="sliceIdx"></select> 格</label>
+    </div>
+    <div id="sliceGrid"></div>
+  </div>
+</div>
+<div class="tip" id="tip" hidden></div>
+<script>
+const DATA = /*__MOHNY_DATA__*/null;
+
+const SEQ = ['#cce3fd','#b6d5f8','#9dc8f7','#84b9f3','#6aabf1','#519ced','#338ced','#257de0','#2370cd','#1b64be','#1757ac','#0f4a96','#0e3d7e'];
+const DIV = ['#1757ac','#338ced','#9dc8f7','#efefef','#f4a5a5','#ec4647','#b42a2b'];
+const hex = (c) => { const v = parseInt(c.slice(1), 16); return [(v >> 16) & 255, (v >> 8) & 255, v & 255]; };
+function ramp(list, t) {
+  t = Math.max(0, Math.min(1, t)) * (list.length - 1);
+  const i = Math.min(Math.floor(t), list.length - 2), f = t - i, a = hex(list[i]), b = hex(list[i + 1]);
+  return a.map((x, k) => Math.round(x + (b[k] - x) * f));
+}
+const rgb = (c, k = 1, a = 1) => `rgba(${c.map((x) => Math.round(Math.min(255, x * k))).join(',')},${a})`;
+const inkOn = (c) => (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) / 255 < 0.55 ? '#fff' : '#191919';
+const pct = (v) => `${(v * 100).toFixed(0)}%`;
+const STAT_LABELS = { range: '距離', hp: '血量', atk: '攻擊', agi: '敏捷', def: '防禦' };
+const VAR_LABELS = { dist_ratio: '距離÷射程', my_hp_pct: '我的血量比', opp_hp_pct: '對手血量比', in_opp_range: '在對手射程內' };
+const ACT_LABELS = { approach: '靠近', retreat: '遠離', attack: '普攻', defend: '防禦' };
+const ruleText = (g) => `${VAR_LABELS[g.var] || g.var} ${g.greater ? '>' : '<'} ${Number(g.thr).toFixed(2)} → ${ACT_LABELS[g.do] || g.do}`;
+const fmt = (v, d = 2) => Number(v).toFixed(d);
+
+const B = DATA.bins;
+const band = DATA.fitness === 'band';
+const fLo = band ? -Math.max(DATA.band.target, 1 - DATA.band.target) : 0, fHi = band ? 0 : 1;
+const byCell = new Map(DATA.elites.map((e) => [e.cell.join(','), e]));
+const state = { yaw: -0.65, pitch: 0.45, mode: band ? 'winrate' : 'fitness', opacity: 0.9, sel: null, hover: null, sliceDim: 2, sliceIdx: 0, focus: false };
+
+document.getElementById('title').textContent = DATA.title || 'Heat cube';
+document.getElementById('subtitle').textContent =
+  `${DATA.labels.join(' × ')} · 各 ${B} 格 · 已填 ${DATA.elites.length}/${B ** 3}(${pct(DATA.elites.length / B ** 3)})` +
+  ` · fitness = ${band ? '−|勝率 − 目標|' : '勝率'}${DATA.calibrated ? ' · 分格範圍由初始族群校準' : ''}`;
+
+function colorOf(e) {
+  return state.mode === 'winrate' ? ramp(DIV, e.win_rate) : ramp(SEQ, (e.fitness - fLo) / (fHi - fLo));
+}
+function edge(d, i) { return DATA.lo[d] + ((DATA.hi[d] - DATA.lo[d]) * i) / B; }
+function binText(d, i) { return `${fmt(edge(d, i), 2)}~${fmt(edge(d, i + 1), 2)}`; }
+function describe(e) {
+  return `Elite #${e.id}  格子 (${e.cell.join(', ')})\n勝率 ${pct(e.win_rate)} · fitness ${fmt(e.fitness, 3)}\n` +
+    DATA.labels.map((l, d) => `${l}:${fmt(e.desc[d], 2)}`).join('\n') +
+    `\n配點 ${Object.entries(e.allocation).map(([k, v]) => `${STAT_LABELS[k] || k} ${v}`).join(' / ')}` + (e.rules ? `\n行為:${e.rules.length ? e.rules.map((g, i) => `\n  ${i + 1}. ${ruleText(g)}`).join('') + '\n  否則 靠近並攻擊' : '一律靠近並攻擊'}` : '');
+}
+
+// ---------------------------------------------------------------- 立方體
+const canvas = document.getElementById('cube');
+const ctx = canvas.getContext('2d');
+let faces = [];
+const AX = [0, 2, 1];  // 世界座標 x、y(上)、z 對應的描述子維度:x = 第 1 維、y = 第 3 維、z = 第 2 維
+function world(i, j, k) { return [i - (B - 1) / 2, k - (B - 1) / 2, j - (B - 1) / 2]; }
+function rot([x, y, z]) {
+  const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw), cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
+  const x1 = x * cy + z * sy, z1 = -x * sy + z * cy;
+  return [x1, y * cp - z1 * sp, y * sp + z1 * cp];
+}
+let view = { w: 0, h: 0, s: 1 };
+function project(p) { const r = rot(p); return [view.w / 2 + r[0] * view.s, view.h / 2 - r[1] * view.s, r[2]]; }
+
+const FACES = [
+  { n: [0, 0, -1], v: [[-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1]] },
+  { n: [0, 0, 1], v: [[-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]] },
+  { n: [-1, 0, 0], v: [[-1, -1, -1], [-1, 1, -1], [-1, 1, 1], [-1, -1, 1]] },
+  { n: [1, 0, 0], v: [[1, -1, -1], [1, 1, -1], [1, 1, 1], [1, -1, 1]] },
+  { n: [0, -1, 0], v: [[-1, -1, -1], [1, -1, -1], [1, -1, 1], [-1, -1, 1]] },
+  { n: [0, 1, 0], v: [[-1, 1, -1], [1, 1, -1], [1, 1, 1], [-1, 1, 1]] },
+];
+const LIGHT = (() => { const l = [0.35, 0.8, 0.5], m = Math.hypot(...l); return l.map((x) => x / m); })();
+
+function inSlice(e) { return e.cell[state.sliceDim] === state.sliceIdx; }
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = Math.round(rect.width * dpr);
+  canvas.height = Math.round(rect.height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  view = { w: rect.width, h: rect.height, s: Math.min(rect.width, rect.height) / (B * 1.95) };
+  ctx.clearRect(0, 0, view.w, view.h);
+  const H = B / 2;
+  // 外框
+  const corners = [];
+  for (const x of [-H, H]) for (const y of [-H, H]) for (const z of [-H, H]) corners.push([x, y, z]);
+  ctx.strokeStyle = '#d6d6d6';
+  ctx.lineWidth = 1;
+  for (let a = 0; a < 8; a++) for (let b = a + 1; b < 8; b++) {
+    const d = corners[a].reduce((s, v, i) => s + (v !== corners[b][i] ? 1 : 0), 0);
+    if (d !== 1) continue;
+    const p = project(corners[a]), q = project(corners[b]);
+    ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
+  }
+  // 格子:由遠到近
+  const items = DATA.elites.map((e) => {
+    const c = world(e.cell[0], e.cell[1], e.cell[2]);
+    return { e, c, depth: rot(c)[2] };
+  }).sort((a, b) => a.depth - b.depth);  // 觀察者在 +z:z 越小越遠,先畫
+  faces = [];
+  const h = 0.43;
+  for (const it of items) {
+    const base = colorOf(it.e);
+    const dim = state.focus && !inSlice(it.e);
+    const alpha = dim ? 0.08 : state.opacity;
+    for (const f of FACES) {
+      const n = rot(f.n);
+      if (n[2] <= 0) continue;  // 背對視角
+      const shade = 0.72 + 0.28 * Math.max(0, n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]);
+      const pts = f.v.map((v) => project([it.c[0] + v[0] * h, it.c[1] + v[1] * h, it.c[2] + v[2] * h]));
+      ctx.beginPath();
+      pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+      ctx.closePath();
+      ctx.fillStyle = rgb(base, shade, alpha);
+      ctx.fill();
+      ctx.strokeStyle = dim ? 'rgba(255,255,255,0.1)' : 'rgba(255,255,255,0.55)';
+      ctx.stroke();
+      if (!dim) faces.push({ pts, e: it.e });
+    }
+    if (state.sel === it.e.id || state.hover === it.e.id) {
+      const pts = [];
+      for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) pts.push(project([it.c[0] + x * h, it.c[1] + y * h, it.c[2] + z * h]));
+      ctx.strokeStyle = state.sel === it.e.id ? '#191919' : '#666';
+      ctx.lineWidth = 2;
+      for (let a = 0; a < 8; a++) for (let b = a + 1; b < 8; b++) {
+        if (((a ^ b) & (a ^ b) - 1) !== 0) continue;  // 只連相鄰頂點
+        ctx.beginPath(); ctx.moveTo(pts[a][0], pts[a][1]); ctx.lineTo(pts[b][0], pts[b][1]); ctx.stroke();
+      }
+      ctx.lineWidth = 1;
+    }
+  }
+  drawAxes(H);
+}
+
+// 軸標籤畫在方塊之上:依目前視角選「外框輪廓」上的邊(前方下緣兩條、最左側直立一條),
+// 文字往立方體外側推開並加白邊。世界座標 x = 第 1 維、z = 第 2 維、y = 第 3 維。
+function drawAxes(H) {
+  const center = project([0, 0, 0]);
+  const text = (str, x, y, font, color) => {
+    ctx.font = font;
+    ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(255,255,255,0.92)'; ctx.lineJoin = 'round';
+    ctx.strokeText(str, x, y);
+    ctx.fillStyle = color; ctx.fillText(str, x, y);
+  };
+  const out = (p, dist) => {
+    const dx = p[0] - center[0], dy = p[1] - center[1], m = Math.hypot(dx, dy) || 1;
+    return [p[0] + (dx / m) * dist, p[1] + (dy / m) * dist];
+  };
+  const bottom = [];
+  for (const x of [-H, H]) for (const z of [-H, H]) bottom.push([x, -H, z]);
+  const front = bottom.reduce((a, c) => (rot(c)[2] > rot(a)[2] ? c : a));
+  const left = bottom.reduce((a, c) => (project(c)[0] < project(a)[0] ? c : a));
+  const axes = [
+    { from: front, to: [-front[0], front[1], front[2]], d: 0, coord: 0 },
+    { from: front, to: [front[0], front[1], -front[2]], d: 1, coord: 2 },
+    { from: left, to: [left[0], H, left[2]], d: 2, coord: 1 },
+  ];
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const ax of axes) {
+    const p = project(ax.from), q = project(ax.to);
+    ctx.strokeStyle = '#9a9a9a'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
+    const mid = out(project(ax.from.map((v, i) => (v + ax.to[i]) / 2)), 34);
+    text(DATA.labels[ax.d], mid[0], mid[1], '600 12px system-ui, sans-serif', '#191919');
+    // 兩端數值:沿邊往內縮一點,避免與共用角上的另一軸重疊
+    const len = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+    const ux = (q[0] - p[0]) / len, uy = (q[1] - p[1]) / len;
+    for (const [pt, w, sign] of [[p, ax.from, 1], [q, ax.to, -1]]) {
+      const val = w[ax.coord] < 0 ? DATA.lo[ax.d] : DATA.hi[ax.d];
+      const o = out(pt, 14);
+      text(fmt(val, 2), o[0] + ux * 18 * sign, o[1] + uy * 18 * sign, '11px system-ui, sans-serif', '#666');
+    }
+  }
+  ctx.textBaseline = 'alphabetic';
+}
+
+function hitTest(x, y) {
+  for (let i = faces.length - 1; i >= 0; i--) {
+    const p = faces[i].pts;
+    let inside = false;
+    for (let a = 0, b = p.length - 1; a < p.length; b = a++) {
+      if ((p[a][1] > y) !== (p[b][1] > y) && x < ((p[b][0] - p[a][0]) * (y - p[a][1])) / (p[b][1] - p[a][1]) + p[a][0]) inside = !inside;
+    }
+    if (inside) return faces[i].e;
+  }
+  return null;
+}
+
+const tip = document.getElementById('tip');
+function showTip(ev, text) {
+  tip.textContent = text; tip.hidden = false;
+  const r = tip.getBoundingClientRect();
+  let x = ev.clientX + 14, y = ev.clientY + 14;
+  if (x + r.width > innerWidth - 6) x = ev.clientX - r.width - 14;
+  if (y + r.height > innerHeight - 6) y = ev.clientY - r.height - 14;
+  tip.style.left = `${x}px`; tip.style.top = `${y}px`;
+}
+function hideTip() { tip.hidden = true; }
+
+let drag = null;
+canvas.addEventListener('pointerdown', (ev) => { drag = { x: ev.clientX, y: ev.clientY, yaw: state.yaw, pitch: state.pitch, moved: false }; canvas.setPointerCapture(ev.pointerId); });
+canvas.addEventListener('pointermove', (ev) => {
+  const r = canvas.getBoundingClientRect();
+  if (drag) {
+    const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) { drag.moved = true; canvas.classList.add('dragging'); hideTip(); }
+    if (drag.moved) {
+      state.yaw = drag.yaw + dx * 0.01;
+      state.pitch = Math.max(-1.5, Math.min(1.5, drag.pitch + dy * 0.01));
+      draw();
+      return;
+    }
+  }
+  const e = hitTest(ev.clientX - r.left, ev.clientY - r.top);
+  const id = e ? e.id : null;
+  if (id !== state.hover) { state.hover = id; draw(); }
+  if (e) showTip(ev, describe(e)); else hideTip();
+});
+canvas.addEventListener('pointerup', (ev) => {
+  const r = canvas.getBoundingClientRect();
+  if (drag && !drag.moved) {
+    const e = hitTest(ev.clientX - r.left, ev.clientY - r.top);
+    if (e) select(e, true);
+  }
+  drag = null; canvas.classList.remove('dragging');
+});
+canvas.addEventListener('pointerleave', () => { if (!drag) { state.hover = null; hideTip(); draw(); } });
+
+// ---------------------------------------------------------------- 選取、圖例、切片
+function select(e, notify) {
+  state.sel = e ? e.id : null;
+  if (e) { state.sliceIdx = e.cell[state.sliceDim]; }
+  const info = document.getElementById('info');
+  info.className = e ? '' : 'muted';
+  info.textContent = e ? describe(e) : '尚未選取';
+  info.style.whiteSpace = 'pre-line';
+  renderSliceControls(); renderSlice(); draw();
+  if (notify && e && window.parent !== window) window.parent.postMessage({ type: 'mohny-select-elite', id: e.id }, '*');
+}
+window.addEventListener('message', (ev) => {
+  if (ev.data && ev.data.type === 'mohny-focus-elite') {
+    const e = DATA.elites.find((x) => x.id === ev.data.id);
+    if (e) select(e, false);
+  }
+});
+
+function renderLegend() {
+  const list = state.mode === 'winrate' ? DIV : SEQ;
+  document.getElementById('grad').style.background = `linear-gradient(to top, ${list.join(',')})`;
+  document.getElementById('lgHi').textContent = state.mode === 'winrate' ? '100%' : fmt(fHi, 2);
+  document.getElementById('lgMid').textContent = state.mode === 'winrate' ? '50%' : '';
+  document.getElementById('lgLo').textContent = state.mode === 'winrate' ? '0%' : fmt(fLo, 2);
+  document.getElementById('lgNote').textContent = state.mode === 'winrate' ? '紅 = 敵人佔優\n灰 = 約 50%\n藍 = 玩家佔優' : '越深 fitness 越高\n空格 = 尚無 elite';
+  document.getElementById('lgNote').style.whiteSpace = 'pre-line';
+}
+
+function renderSliceControls() {
+  const dimSel = document.getElementById('sliceDim'), idxSel = document.getElementById('sliceIdx');
+  dimSel.innerHTML = DATA.labels.map((l, d) => `<option value="${d}" ${d === state.sliceDim ? 'selected' : ''}>${l}</option>`).join('');
+  idxSel.innerHTML = Array.from({ length: B }, (_, i) => `<option value="${i}" ${i === state.sliceIdx ? 'selected' : ''}>${i}(${binText(state.sliceDim, i)})</option>`).join('');
+}
+
+function renderSlice() {
+  const d = state.sliceDim, [xd, yd] = [0, 1, 2].filter((x) => x !== d);
+  const box = document.getElementById('sliceGrid');
+  const grid = document.createElement('div');
+  grid.className = 'grid';
+  grid.style.gridTemplateColumns = `64px repeat(${B}, 40px)`;
+  for (let y = B - 1; y >= 0; y--) {
+    const yl = document.createElement('div'); yl.className = 'ylab'; yl.textContent = binText(yd, y); grid.append(yl);
+    for (let x = 0; x < B; x++) {
+      const cell = [0, 0, 0]; cell[d] = state.sliceIdx; cell[xd] = x; cell[yd] = y;
+      const e = byCell.get(cell.join(','));
+      const div = document.createElement('div');
+      if (!e) { div.className = 'cell empty'; grid.append(div); continue; }
+      const c = colorOf(e);
+      div.className = `cell${state.sel === e.id ? ' sel' : ''}`;
+      div.style.background = rgb(c); div.style.color = inkOn(c);
+      div.textContent = pct(e.win_rate);
+      div.addEventListener('mousemove', (ev) => showTip(ev, describe(e)));
+      div.addEventListener('mouseleave', hideTip);
+      div.addEventListener('click', () => select(e, true));
+      grid.append(div);
+    }
+  }
+  grid.append(document.createElement('div'));
+  for (let x = 0; x < B; x++) { const xl = document.createElement('div'); xl.className = 'xlab'; xl.textContent = fmt(edge(xd, x), 1); grid.append(xl); }
+  box.innerHTML = `<div class="muted" style="margin-top:6px">${DATA.labels[d]} = 第 ${state.sliceIdx} 格(${binText(d, state.sliceIdx)}) · 橫軸:${DATA.labels[xd]} · 縱軸:${DATA.labels[yd]}</div>`;
+  box.append(grid);
+}
+
+document.getElementById('colorMode').value = state.mode;
+document.getElementById('colorMode').addEventListener('change', (e) => { state.mode = e.target.value; renderLegend(); renderSlice(); draw(); });
+document.getElementById('opacity').addEventListener('input', (e) => { state.opacity = +e.target.value; draw(); });
+document.getElementById('focusSlice').addEventListener('change', (e) => { state.focus = e.target.checked; draw(); });
+document.getElementById('reset').addEventListener('click', () => { state.yaw = -0.65; state.pitch = 0.45; draw(); });
+document.getElementById('sliceDim').addEventListener('change', (e) => {
+  state.sliceDim = +e.target.value;
+  const sel = DATA.elites.find((x) => x.id === state.sel);
+  state.sliceIdx = sel ? sel.cell[state.sliceDim] : 0;
+  renderSliceControls(); renderSlice(); draw();
+});
+document.getElementById('sliceIdx').addEventListener('change', (e) => { state.sliceIdx = +e.target.value; renderSlice(); draw(); });
+window.addEventListener('resize', draw);
+
+// 內嵌在網頁介面時,回報內容高度讓外層 iframe 不需捲動
+if (window.parent !== window) {
+  const post = () => window.parent.postMessage({ type: 'mohny-cube-height', height: document.documentElement.scrollHeight }, '*');
+  new ResizeObserver(post).observe(document.body);
+}
+
+renderLegend();
+const best = DATA.elites.find((e) => e.id === DATA.best_id);
+if (best) select(best, false); else { renderSliceControls(); renderSlice(); draw(); }
+</script>
+</body>
+</html>

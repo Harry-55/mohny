@@ -1,0 +1,8 @@
+// 由 CMake 從 sim/assets/heatcube.html 產生,請勿直接修改
+#pragma once
+
+namespace mohny {
+
+inline constexpr const char* kHeatcubeHtml = R"MOHNYCUBE(@MOHNY_HEATCUBE_HTML@)MOHNYCUBE";
+
+}  // namespace mohny

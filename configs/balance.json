@@ -1,0 +1,28 @@
+{
+  "evolve": {
+    "phase": 1,
+    "genes": ["allocation"],
+    "bots": ["warrior", "archer", "tank", "glass_cannon", "assassin", "novice"],
+    "init_size": 100,
+    "iterations": 900,
+    "matches": 6,
+    "seed": 42,
+    "descriptors": { "bins": 6, "names": ["turns", "avg_distance", "attack_ratio"] }
+  },
+  "outer_iterations": 12,
+  "method": "hill_climb",
+  "sigma": 0.25,
+  "tune": {
+    "range": [0.25, 1.5],
+    "hp": [2, 10],
+    "atk": [0.5, 3],
+    "agi": [0.25, 1.5],
+    "base_agi": [0, 3]
+  },
+  "win_rate_threshold": 0.8,
+  "penalty_weight": 1.0,
+  "coverage_weight": 0.0,
+  "save_ratio": 0.9,
+  "target_variance": 0.0,
+  "patience": 6
+}

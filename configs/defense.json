@@ -1,0 +1,12 @@
+{
+  "phase": 1,
+  "rules": { "defense_stat": true, "total_points": 50, "per_point": { "def": 0.5 }, "min_damage": 1 },
+  "genes": ["allocation"],
+  "bots": ["warrior", "archer", "tank", "glass_cannon", "assassin", "novice"],
+  "init_size": 200,
+  "iterations": 3000,
+  "matches": 10,
+  "seed": 42,
+  "descriptors": { "bins": 6, "names": ["turns", "avg_distance", "defend_ratio"] },
+  "history_every": 100
+}
