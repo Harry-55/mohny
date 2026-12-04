@@ -5,6 +5,7 @@
 #include <fstream>
 #include <sstream>
 
+#include "mohny/describe.hpp"
 #include "mohny/heatcube_asset.hpp"
 
 namespace mohny {
@@ -117,9 +118,22 @@ json::Value run_to_json(const EvoConfig& config, const RunResult& r) {
     seeds.push_back(row);
   }
   v["match_seeds"] = seeds;
+  // 自動描述:每個 elite 的標籤、描述與所屬流派(與 archive.elites() 順序一致)
+  const ArchiveDescription desc = describe_archive(r.archive, c, r.final_bots);
   json::Value elites = json::Value::array();
-  for (const Elite* e : r.archive.elites()) elites.push_back(elite_to_json(*e, c, r.final_bots));
+  const auto list = r.archive.elites();
+  for (std::size_t i = 0; i < list.size(); ++i) {
+    json::Value ej = elite_to_json(*list[i], c, r.final_bots);
+    const EliteProfile& p = desc.elites[i];
+    json::Value tags = json::Value::array();
+    for (const auto& t : p.tags) tags.push_back(t);
+    ej["tags"] = tags;
+    ej["description"] = p.description;
+    ej["school"] = p.school;
+    elites.push_back(ej);
+  }
   v["elites"] = elites;
+  v["analysis"] = to_json(desc);
   v["metrics"] = to_json(r.metrics, c);
   v["evaluations"] = r.evaluations;
   json::Value hist = json::Value::array();
@@ -163,10 +177,16 @@ std::string archive_csv(const RunResult& r, const EvoConfig& config) {
   for (int i = 0; i < c.rules.num_stats(); ++i) out += std::string(",") + kStatNames[i];
   out += ",fitness,win_rate";
   for (int d : c.space.dims) out += "," + descriptor_defs()[static_cast<std::size_t>(d)].name;
-  out += ",wins,draws,losses,born,rules,dead_rules,behavior";
+  out += ",wins,draws,losses,born,rules,dead_rules,behavior,school,tags,description";
   for (const auto& b : r.final_bots) out += ",win_rate_vs_" + csv_escape(bot_key(b));
   out += "\n";
-  for (const Elite* e : r.archive.elites()) {
+  const ArchiveDescription desc = describe_archive(r.archive, c, r.final_bots);
+  const auto list = r.archive.elites();
+  for (std::size_t idx = 0; idx < list.size(); ++idx) {
+    const Elite* e = list[idx];
+    const EliteProfile& p = desc.elites[idx];
+    std::string tags;
+    for (std::size_t t = 0; t < p.tags.size(); ++t) tags += (t ? "、" : "") + p.tags[t];
     out += std::to_string(e->id);
     for (int x : e->cell) out += "," + std::to_string(x);
     for (int i = 0; i < c.rules.num_stats(); ++i) out += "," + std::to_string(e->genome.alloc[i]);
@@ -178,7 +198,8 @@ std::string archive_csv(const RunResult& r, const EvoConfig& config) {
     out += "," + std::to_string(e->eval.wins) + "," + std::to_string(e->eval.draws) + "," +
            std::to_string(e->eval.losses) + "," + std::to_string(e->born) + "," +
            std::to_string(e->genome.behavior.rules.size()) + "," + std::to_string(dead) + "," +
-           csv_escape(behavior_summary(e->genome.behavior));
+           csv_escape(behavior_summary(e->genome.behavior)) + "," + std::to_string(p.school) + "," + csv_escape(tags) +
+           "," + csv_escape(p.description);
     for (double w : e->eval.per_bot_win_rate) out += "," + fmt(w);
     out += "\n";
   }
@@ -252,6 +273,8 @@ void write_run_outputs(const std::string& dir, const EvoConfig& config, const Ru
     if (e->id == r.metrics.best_elite_id) summary["best"] = elite_to_json(*e, c, r.final_bots);
   write_text_file(dir + "/summary.json", summary.dump(2));
   write_text_file(dir + "/heatcube.html", heatcube_html(r.archive, c, "Heat cube", r.metrics.best_elite_id));
+  write_text_file(dir + "/report.md",
+                  description_markdown(describe_archive(r.archive, c, r.final_bots), r.archive, c, r.final_bots));
 }
 
 }  // namespace mohny

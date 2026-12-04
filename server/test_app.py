@@ -162,6 +162,9 @@ class ApiTest(unittest.TestCase):
         self.assertGreater(len(archive["elites"]), 0)
         self.assertEqual(archive["bots"][1]["name"], "自訂")
         self.assertIn("behavior", archive["elites"][0])
+        self.assertTrue(archive["elites"][0]["description"])
+        self.assertGreaterEqual(len(archive["analysis"]["schools"]), 1)
+        self.assertIn("report.md", run["files"])
         cube = self.req("GET", f"/api/runs/{run['id']}/files/heatcube.html")
         self.assertIn(b"const DATA = {", cube)
         self.req("GET", f"/api/runs/{run['id']}/files/../../mohny.db", expect=404)
@@ -178,10 +181,41 @@ class ApiTest(unittest.TestCase):
         self.req("GET", f"/api/runs/{run['id']}/archive?version=v1")
         bal = self.req("GET", f"/api/runs/{run['id']}/balance")
         self.assertEqual(len(bal["steps"]), 2)
+        self.assertEqual(bal["method"], "equalize")
+        self.assertIn("point_values", bal["steps"][0])
+        self.assertIn("unfixable", bal)
         bad = self.req("POST", "/api/runs", {"kind": "evolve", "config": {"bots": ["warrior"], "matches": 0}})
         bad = self.wait_run(bad["id"])
         self.assertEqual(bad["status"], "failed")
         self.assertIn("matches", bad["error"])
+
+    def test_rules_and_point_values(self):
+        state = self.req("GET", "/api/rules")
+        self.assertFalse(state["custom"])
+        self.assertEqual(state["rules"]["per_point"]["hp"], 5)
+        try:
+            self.req("PUT", "/api/rules", {"rules": {"total_points": "x"}}, 400)
+            state = self.req("PUT", "/api/rules", {"rules": {"per_point": {"hp": 2.5, "agi": 1.2}},
+                                                     "source": {"run": "r_x", "label": "測試"}})
+            self.assertTrue(state["custom"])
+            self.assertEqual(state["rules"]["per_point"]["hp"], 2.5)
+            self.assertEqual(state["rules"]["per_point"]["range"], 0.5)  # 未指定的項目補預設值
+            self.assertEqual(state["source"]["label"], "測試")
+            # 套用後:預設設定、戰鬥、試玩都改用目前換算
+            info = self.req("GET", "/api/info")
+            self.assertEqual(info["rules"]["per_point"]["hp"], 2.5)
+            self.assertEqual(info["default_evolve"]["rules"]["per_point"]["agi"], 1.2)
+            b = self.req("POST", "/api/battles", {"enemy": {"allocation": [10, 10, 10, 10]}, "player": "warrior",
+                                                  "seed": "1", "save": False})
+            self.assertEqual(b["battle"]["rules"]["per_point"]["hp"], 2.5)
+            pv = self.req("POST", "/api/point-values", {"samples": 40, "matches": 1})
+            self.assertEqual(pv["rules"]["per_point"]["hp"], 2.5)
+            self.assertEqual(set(pv["values"]), {"range", "hp", "atk", "agi"})
+            self.req("POST", "/api/point-values", {"samples": 2}, 400)
+        finally:
+            state = self.req("DELETE", "/api/rules")
+        self.assertFalse(state["custom"])
+        self.assertEqual(self.req("GET", "/api/info")["rules"]["per_point"]["hp"], 5)
 
 
 if __name__ == "__main__":

@@ -136,3 +136,46 @@ export function barChart(container, opt) {
   });
   container.append(h('div', { class: 'chart' }, svg));
 }
+
+/**
+ * pointValueChart(container, {items:[{label, value, se}], mean, tolerance})
+ * 每點價值:每項配點每 1 點平均換到多少勝率。長條從 0 起算,細線為 ±1 標準誤,虛線為平均。
+ * 與平均相差超過 tolerance/2 的項目標為「偏強」或「偏弱」。
+ */
+export function pointValueChart(container, opt) {
+  clear(container);
+  const W = 520, rowH = 30, L = 76, R = 120, T = 18, B = 22;
+  const H = T + opt.items.length * rowH + B;
+  const lo = Math.min(0, ...opt.items.map((i) => i.value - (i.se || 0)));
+  const hi = Math.max(0, ...opt.items.map((i) => i.value + (i.se || 0)), 1e-9);
+  const X = (v) => L + ((v - lo) / (hi - lo || 1)) * (W - L - R);
+  const fmt = (v) => `${v >= 0 ? '+' : '−'}${Math.abs(v * 100).toFixed(2)}%`;
+  const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': '每點價值' });
+  for (const t of niceTicks(lo, hi, 4).filter((v) => v >= lo - 1e-12 && v <= hi + 1e-12)) {
+    svg.append(s('line', { x1: X(t), x2: X(t), y1: T - 4, y2: H - B, stroke: t === 0 ? 'var(--axis)' : 'var(--grid)' }));
+    svg.append(s('text', { x: X(t), y: H - 6, 'text-anchor': 'middle', 'font-size': 10, fill: 'var(--ink-2)' }, `${num(t * 100, 1)}%`));
+  }
+  const tol = (opt.tolerance ?? 0) / 2;
+  opt.items.forEach((it, i) => {
+    const y = T + i * rowH;
+    const dev = it.value - opt.mean;
+    const verdict = Math.abs(dev) <= tol ? '' : dev > 0 ? '偏強' : '偏弱';
+    const color = verdict === '偏強' ? 'var(--critical)' : verdict === '偏弱' ? 'var(--player)' : 'var(--axis)';
+    svg.append(s('text', { x: L - 8, y: y + 17, 'text-anchor': 'end', 'font-size': 12, fill: 'var(--ink)' }, it.label));
+    const x0 = X(0), x1 = X(it.value);
+    svg.append(s('rect', { x: Math.min(x0, x1), y: y + 7, width: Math.max(1, Math.abs(x1 - x0)), height: 14, rx: 3, fill: color }));
+    if (it.se) {
+      svg.append(s('line', { x1: X(it.value - it.se), x2: X(it.value + it.se), y1: y + 14, y2: y + 14, stroke: 'var(--ink)', 'stroke-width': 1.5 }));
+    }
+    svg.append(s('text', { x: W - R + 8, y: y + 18, 'font-size': 11, fill: 'var(--ink)' }, `${fmt(it.value)}/點`,
+      verdict ? s('tspan', { fill: color, 'font-weight': 600 }, ` ${verdict}`) : ''));
+    const hit = s('rect', { x: 0, y, width: W, height: rowH, fill: 'transparent' });
+    hit.addEventListener('mousemove', (e) => showTip(e, `${it.label}:每多 1 點,勝率平均 ${fmt(it.value)}${it.se ? `(標準誤 ±${(it.se * 100).toFixed(2)}%)` : ''}\n與平均相差 ${fmt(dev)}`));
+    hit.addEventListener('mouseleave', hideTip);
+    svg.append(hit);
+  });
+  const xm = X(opt.mean);
+  svg.append(s('line', { x1: xm, x2: xm, y1: T - 6, y2: H - B, stroke: 'var(--ink)', 'stroke-dasharray': '4 3' }));
+  svg.append(s('text', { x: xm, y: T - 8, 'text-anchor': 'middle', 'font-size': 10, fill: 'var(--ink-2)' }, `平均 ${fmt(opt.mean)}`));
+  container.append(h('div', { class: 'chart', style: { maxWidth: '620px' } }, svg));
+}

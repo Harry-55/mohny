@@ -1,6 +1,7 @@
-// 路由:#/runs、#/runs/<id>、#/battles、#/replay/<id>、#/bots[/<id>]、#/play[/<session>]
+// 路由:#/runs、#/runs/<id>、#/balance、#/battles、#/replay/<id>、#/bots[/<id>]、#/play[/<session>]
 import { h, clear, api, parseHash, hideTip } from './util.js';
 import { runsPage, runDetailPage } from './runs.js';
+import { balancePage } from './balance.js';
 import { battlesPage, replayPage } from './replay.js';
 import { botsPage } from './bots.js';
 import { playSetupPage, playSessionPage } from './play.js';
@@ -11,6 +12,8 @@ let leaveHooks = [];
 
 const ctxBase = {
   info: async () => (infoCache ||= await api('GET', '/api/info')),
+  // 套用新的換算後,預設設定(規則、bot 配點)要重新取得
+  refreshInfo: () => { infoCache = null; },
 };
 
 async function route() {
@@ -26,6 +29,7 @@ async function route() {
   try {
     if (section === 'runs' && parts[1]) await runDetailPage(root, ctx, parts[1]);
     else if (section === 'runs') await runsPage(root, ctx);
+    else if (section === 'balance') await balancePage(root, ctx);
     else if (section === 'battles') await battlesPage(root, ctx);
     else if (section === 'replay' && parts[1]) await replayPage(root, ctx, parts[1]);
     else if (section === 'bots') await botsPage(root, ctx, parts[1]);

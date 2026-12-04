@@ -5,10 +5,12 @@
 //   mohny battle    < JSON   單場戰鬥(含逐回合紀錄,供重播)
 //   mohny evaluate  < JSON   評估一個敵人對 bot 群
 //   mohny matchups  < JSON   bot 之間的克制矩陣
+//   mohny point-values < JSON  每點價值:每項配點每 1 點平均換到多少勝率
 //   mohny play-start < JSON  建立試玩初始狀態
 //   mohny step      < JSON   試玩:玩家給定行動,敵人自動決策,結算一回合
 //   mohny validate-bot < JSON / validate-behavior < JSON
-//   mohny info               內建 bot、DSL 變數/行動、基因規則、描述子、預設設定
+//   mohny info [--stdin]     內建 bot、DSL 變數/行動、基因規則、描述子、預設設定
+//                            (--stdin:從 stdin 讀 {"rules":{...}},以該規則產生預設值)
 //
 // 敵人一律以 {"allocation": {...}, "behavior": {"rules": [...]}} 表示;behavior 省略時為「一律靠近並攻擊」。
 #include <chrono>
@@ -382,8 +384,27 @@ json::Value pairs_json(const std::vector<std::pair<std::string, std::string>>& l
   return arr;
 }
 
-int cmd_info() {
+// 每點價值:{rules?, bots?, behavior?, samples?, matches?, seed?, threads?}
+int cmd_point_values() {
+  json::Value req = read_stdin_json();
+  RuleConfig r = rules_of(req);
+  std::vector<BotSpec> bots = bots_of(req, r);
+  Behavior behavior;
+  if (const json::Value* b = req.find("behavior")) behavior = behavior_from_json(*b);
+  int samples = req.get_int("samples", 300);
+  int matches = req.get_int("matches", 6);
+  if (matches < 1) throw json::Error("matches 需 >= 1");
+  PointValues pv = measure_point_values(r, bots, behavior, samples, matches, seed_of(req, 42), req.get_int("threads", 0));
+  json::Value out = to_json(pv, r);
+  out["rules"] = to_json(r);
+  out["matches"] = matches;
+  print(out);
+  return 0;
+}
+
+int cmd_info(const Args& a) {
   RuleConfig r;
+  if (a.has("stdin")) r = rules_of(read_stdin_json());
   json::Value out = json::Value::object();
   out["rules"] = to_json(r);
   json::Value bots = json::Value::array();
@@ -409,6 +430,7 @@ int cmd_info() {
   }
   out["descriptors"] = descs;
   EvoConfig ec;
+  ec.rules = r;
   ec.bots = builtin_bots(r);
   ec.space = default_descriptor_space(r, 6, {0, 1, 3});
   out["default_evolve"] = to_json(ec);
@@ -417,7 +439,7 @@ int cmd_info() {
 }
 
 void usage() {
-  std::cerr << "用法:mohny <evolve|balance|battle|evaluate|matchups|play-start|step|validate-bot|validate-behavior|info>\n"
+  std::cerr << "用法:mohny <evolve|balance|battle|evaluate|matchups|point-values|play-start|step|validate-bot|validate-behavior|info>\n"
                "  evolve  --config FILE --out DIR [--threads N] [--quiet]\n"
                "  balance --config FILE --out DIR [--threads N] [--quiet]\n"
                "  其餘指令從 stdin 讀 JSON、輸出 JSON\n";
@@ -434,11 +456,12 @@ int main(int argc, char** argv) {
     if (a.cmd == "battle") return cmd_battle();
     if (a.cmd == "evaluate") return cmd_evaluate();
     if (a.cmd == "matchups") return cmd_matchups();
+    if (a.cmd == "point-values") return cmd_point_values();
     if (a.cmd == "play-start") return cmd_play_start();
     if (a.cmd == "step") return cmd_step();
     if (a.cmd == "validate-bot") return cmd_validate_bot();
     if (a.cmd == "validate-behavior") return cmd_validate_behavior();
-    if (a.cmd == "info") return cmd_info();
+    if (a.cmd == "info") return cmd_info(a);
     usage();
     return 2;
   } catch (const std::exception& e) {

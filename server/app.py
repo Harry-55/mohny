@@ -66,6 +66,7 @@ class Store:
               config TEXT NOT NULL, error TEXT, created_at REAL, started_at REAL, finished_at REAL);
             CREATE TABLE IF NOT EXISTS battles (
               id TEXT PRIMARY KEY, source TEXT, title TEXT, summary TEXT, data TEXT NOT NULL, created_at REAL);
+            CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at REAL);
             CREATE TABLE IF NOT EXISTS play_sessions (
               id TEXT PRIMARY KEY, setup TEXT NOT NULL, state TEXT NOT NULL, turns TEXT NOT NULL,
               reachable TEXT NOT NULL DEFAULT '[]', over INTEGER NOT NULL DEFAULT 0, battle_id TEXT,
@@ -91,7 +92,7 @@ class Cli:
 
     def __init__(self, binary: Path):
         self.binary = binary
-        self._info: dict | None = None
+        self._info: dict[str, dict] = {}
 
     def check(self) -> None:
         if not self.binary.exists():
@@ -99,9 +100,9 @@ class Cli:
                 f"找不到 mohny 執行檔:{self.binary}\n請先建置:cmake -S . -B build -G Ninja && cmake --build build"
             )
 
-    def call(self, command: str, payload: Any = None, timeout: float = 120) -> Any:
+    def call(self, command: str, payload: Any = None, timeout: float = 120, args: tuple = ()) -> Any:
         proc = subprocess.run(
-            [str(self.binary), command],
+            [str(self.binary), command, *args],
             input=json.dumps(payload, ensure_ascii=False) if payload is not None else "",
             capture_output=True,
             text=True,
@@ -112,10 +113,12 @@ class Cli:
             raise ApiError(400, msg)
         return json.loads(proc.stdout)
 
-    def info(self) -> dict:
-        if self._info is None:
-            self._info = self.call("info")
-        return self._info
+    def info(self, rules: dict | None = None) -> dict:
+        """內建 bot、DSL、預設設定;rules 不為 None 時以該規則產生(例如目前套用的換算)。"""
+        key = json.dumps(rules, sort_keys=True) if rules else ""
+        if key not in self._info:
+            self._info[key] = self.call("info", {"rules": rules}, args=("--stdin",)) if rules else self.call("info")
+        return self._info[key]
 
 
 class RunWorker:
@@ -201,10 +204,63 @@ class App:
         self.cli.check()
         self.worker = RunWorker(self.store, self.cli)
 
+    # ------------------------------------------------------------ 目前換算
+
+    def active_rules(self) -> dict | None:
+        """目前套用的規則參數(每點換算等);None = 使用 C++ 預設值。"""
+        row = self.store.one("SELECT value FROM settings WHERE key='rules'")
+        return json.loads(row["value"])["rules"] if row else None
+
+    def info(self) -> dict:
+        return self.cli.info(self.active_rules())
+
+    def rules_state(self) -> dict:
+        row = self.store.one("SELECT value, updated_at FROM settings WHERE key='rules'")
+        if not row:
+            return {"rules": self.cli.info()["rules"], "custom": False, "source": None, "updated_at": None,
+                    "defaults": self.cli.info()["rules"]}
+        saved = json.loads(row["value"])
+        return {"rules": saved["rules"], "custom": True, "source": saved.get("source"), "updated_at": row["updated_at"],
+                "defaults": self.cli.info()["rules"]}
+
+    def set_rules(self, body: dict) -> dict:
+        rules = body.get("rules")
+        if not isinstance(rules, dict):
+            raise ApiError(400, "需要 rules 物件")
+        normalized = self.cli.info(rules)["rules"]  # 由 C++ 核心檢查並補齊預設值
+        source = body.get("source") if isinstance(body.get("source"), dict) else None
+        value = json.dumps({"rules": normalized, "source": source}, ensure_ascii=False)
+        self.store.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES ('rules', ?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (value, now()),
+        )
+        return self.rules_state()
+
+    def reset_rules(self) -> dict:
+        self.store.execute("DELETE FROM settings WHERE key='rules'")
+        return self.rules_state()
+
+    def with_rules(self, payload: dict, body: dict) -> dict:
+        """請求沒指定規則時,帶入目前套用的換算。"""
+        rules = body.get("rules") or self.active_rules()
+        if rules:
+            payload["rules"] = rules
+        return payload
+
+    def point_values(self, body: dict) -> dict:
+        """每點價值:每項配點每 1 點平均換到多少勝率(以固定行為的敵人對 bot 群)。"""
+        payload = {k: body[k] for k in ("samples", "matches", "seed", "behavior") if body.get(k) is not None}
+        if "seed" in payload:
+            payload["seed"] = str(payload["seed"])
+        if body.get("bots"):
+            payload["bots"] = [self.resolve_bot(b) for b in body["bots"]]
+        return self.cli.call("point-values", self.with_rules(payload, body), timeout=600)
+
     # ------------------------------------------------------------ bots
 
     def builtin_bots(self) -> list[dict]:
-        return [dict(b, builtin=True) for b in self.cli.info()["bots"]]
+        return [dict(b, builtin=True) for b in self.info()["bots"]]
 
     def user_bot(self, bot_id: str) -> dict:
         row = self.store.one("SELECT * FROM bots WHERE id=?", (bot_id,))
@@ -237,10 +293,7 @@ class App:
         raise ApiError(400, "bot 參照需為 id 字串或 bot 物件")
 
     def validate_bot(self, spec: dict, rules: dict | None = None) -> dict:
-        payload = {"bot": spec}
-        if rules:
-            payload["rules"] = rules
-        return self.cli.call("validate-bot", payload)
+        return self.cli.call("validate-bot", self.with_rules({"bot": spec}, {"rules": rules}))
 
     def save_bot(self, body: dict, bot_id: str | None = None) -> dict:
         spec = {k: body.get(k) for k in ("name", "description", "allocation", "rules")}
@@ -280,7 +333,9 @@ class App:
             bal = read_json(run_dir / "balance.json")
             meta["summary"] = read_json(run_dir / "best" / "summary.json")
             if bal:
-                meta["balance"] = {k: bal[k] for k in ("best_rules", "best_score", "versions", "stop_reason")}
+                meta["balance"] = {k: bal.get(k) for k in ("method", "best_rules", "best_score", "best_iteration",
+                                                            "versions", "stop_reason", "unfixable")}
+                meta["balance"]["best_gap"] = (bal.get("point_values") or {}).get("gap")
         meta["files"] = sorted(
             str(p.relative_to(run_dir)) for p in run_dir.rglob("*") if p.is_file() and not p.name.endswith(".tmp")
         ) if run_dir.exists() else []
@@ -360,9 +415,7 @@ class App:
             "player": self.resolve_bot(body.get("player")),
             "seed": str(body.get("seed", "1")),
         }
-        if body.get("rules"):
-            payload["rules"] = body["rules"]
-        battle = self.cli.call("battle", payload)
+        battle = self.cli.call("battle", self.with_rules(payload, body))
         meta = body.get("meta") or {}
         battle["meta"] = meta
         title = body.get("title") or f"{battle['setup']['player']['name']} vs 敵人"
@@ -398,21 +451,21 @@ class App:
                     created_at=r["created_at"], battle=json.loads(r["data"]))
 
     def evaluate(self, body: dict) -> dict:
-        payload = {k: body[k] for k in ("enemy", "matches", "seed", "rules") if body.get(k) is not None}
+        payload = {k: body[k] for k in ("enemy", "matches", "seed") if body.get(k) is not None}
         if "seed" in payload:
             payload["seed"] = str(payload["seed"])
         if body.get("bots"):
             payload["bots"] = [self.resolve_bot(b) for b in body["bots"]]
-        return self.cli.call("evaluate", payload, timeout=600)
+        return self.cli.call("evaluate", self.with_rules(payload, body), timeout=600)
 
     def matchups(self, body: dict) -> dict:
         """bot 之間的克制矩陣(兩邊各當一次玩家方再平均)。"""
-        payload = {k: body[k] for k in ("matches", "seed", "rules") if body.get(k) is not None}
+        payload = {k: body[k] for k in ("matches", "seed") if body.get(k) is not None}
         if "seed" in payload:
             payload["seed"] = str(payload["seed"])
         if body.get("bots"):
             payload["bots"] = [self.resolve_bot(b) for b in body["bots"]]
-        return self.cli.call("matchups", payload, timeout=600)
+        return self.cli.call("matchups", self.with_rules(payload, body), timeout=600)
 
     def validate_behavior(self, behavior: Any) -> dict:
         return self.cli.call("validate-behavior", {"behavior": behavior})
@@ -422,7 +475,7 @@ class App:
     def start_play(self, body: dict) -> dict:
         enemy = body.get("enemy") or {}
         setup = {
-            "rules": body.get("rules"),
+            "rules": body.get("rules") or self.active_rules(),
             "enemy": enemy,
             "player_allocation": body.get("player_allocation"),
             "player_name": body.get("player_name") or "玩家",
@@ -636,7 +689,23 @@ class Handler(BaseHTTPRequestHandler):
 
     @route("GET", r"/api/info")
     def api_info(self):
-        return self.app.cli.info()
+        return self.app.info()
+
+    @route("GET", r"/api/rules")
+    def api_rules(self):
+        return self.app.rules_state()
+
+    @route("PUT", r"/api/rules")
+    def api_rules_set(self):
+        return self.app.set_rules(self._body())
+
+    @route("DELETE", r"/api/rules")
+    def api_rules_reset(self):
+        return self.app.reset_rules()
+
+    @route("POST", r"/api/point-values")
+    def api_point_values(self):
+        return self.app.point_values(self._body())
 
     @route("GET", r"/api/bots")
     def api_bots(self):

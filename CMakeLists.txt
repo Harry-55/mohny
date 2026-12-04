@@ -28,6 +28,7 @@ add_library(mohny_core
   sim/src/evolution.cpp
   sim/src/balance.cpp
   sim/src/report.cpp
+  sim/src/describe.cpp
 )
 target_include_directories(mohny_core PUBLIC sim/include PRIVATE ${CMAKE_BINARY_DIR}/generated)
 target_compile_options(mohny_core PRIVATE -Wall -Wextra -Wpedantic)

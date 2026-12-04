@@ -9,15 +9,16 @@
     "seed": 42,
     "descriptors": { "bins": 6, "names": ["turns", "avg_distance", "attack_ratio"] }
   },
-  "outer_iterations": 12,
-  "method": "hill_climb",
-  "sigma": 0.25,
+  "outer_iterations": 20,
+  "method": "equalize",
+  "step": 0.5,
+  "value_samples": 300,
+  "value_weight": 10,
+  "value_tolerance": 0.003,
   "tune": {
     "range": [0.25, 1.5],
-    "hp": [2, 10],
-    "atk": [0.5, 3],
-    "agi": [0.25, 1.5],
-    "base_agi": [0, 3]
+    "hp": [1, 10],
+    "agi": [0.25, 1.5]
   },
   "win_rate_threshold": 0.8,
   "penalty_weight": 1.0,

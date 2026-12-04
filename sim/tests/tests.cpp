@@ -10,6 +10,7 @@
 
 #include "mohny/balance.hpp"
 #include "mohny/battle.hpp"
+#include "mohny/describe.hpp"
 #include "mohny/evolution.hpp"
 #include "mohny/report.hpp"
 
@@ -552,12 +553,16 @@ TEST(outputs_written) {
   auto dir = std::filesystem::temp_directory_path() / "mohny_test_outputs";
   std::filesystem::remove_all(dir);
   write_run_outputs(dir.string(), c, r);
-  for (const char* f : {"archive.json", "archive.csv", "history.csv", "summary.json", "config.json", "heatcube.html"})
+  for (const char* f : {"archive.json", "archive.csv", "history.csv", "summary.json", "config.json", "heatcube.html",
+                        "report.md"})
     CHECK(std::filesystem::exists(dir / f));
   auto archive = json::Value::parse(read_text_file((dir / "archive.json").string()));
   CHECK(archive.at("elites").size() == static_cast<std::size_t>(r.archive.filled()));
   const auto& e0 = archive.at("elites").at(0);
   CHECK(e0.find("behavior") && e0.find("rule_fires") && e0.find("dead_rules"));
+  CHECK(e0.find("description") && e0.find("tags") && e0.find("school"));
+  CHECK(archive.at("analysis").at("schools").size() >= 1);
+  CHECK(read_text_file((dir / "report.md").string()).find("# Archive 分析報告") == 0);
   std::string html = read_text_file((dir / "heatcube.html").string());
   CHECK(html.find("__MOHNY_DATA__") == std::string::npos);
   CHECK(html.find("const DATA = {") != std::string::npos);
@@ -574,6 +579,8 @@ TEST(balance_loop) {
   bc.evolve.iterations = 10;
   bc.outer_iterations = 3;
   bc.patience = 10;
+  bc.method = "hill_climb";
+  bc.value_samples = 0;
   bc.tune = {{"hp", 2, 10}, {"base_range", 0, 3}};
   auto dir = std::filesystem::temp_directory_path() / "mohny_test_balance";
   std::filesystem::remove_all(dir);
@@ -594,6 +601,83 @@ TEST(balance_loop) {
   CHECK_NEAR(rc.min_damage, 2, 1e-12);
   CHECK_THROWS(set_param(rc, "base_speed", 1));
   std::filesystem::remove_all(dir);
+}
+
+TEST(point_values_measure_imbalance) {
+  RuleConfig r;
+  auto bots = builtin_bots(r);
+  PointValues a = measure_point_values(r, bots, {}, 200, 4, 42, 1);
+  PointValues b = measure_point_values(r, bots, {}, 200, 4, 42, 6);
+  CHECK(a.samples == 200);
+  for (int i = 0; i < r.num_stats(); ++i) {
+    CHECK(a.value[i] == b.value[i]);  // 與執行緒數無關
+    CHECK(a.stderr_[i] > 0);
+  }
+  // 預設換算下,固定「靠近並攻擊」的敵人:攻擊力每點價值遠高於敏捷
+  CHECK(a.value[kAtk] > a.value[kAgi] + 0.01);
+  CHECK(a.gap > 0.01);
+  CHECK(a.r2 > 0 && a.r2 <= 1);
+  // 無截距模型:β 的平均約等於「平均勝率 ÷ P」
+  CHECK_NEAR(a.mean_value * r.num_stats() * (static_cast<double>(r.total_points) / r.num_stats()), a.mean_win_rate, 0.05);
+  CHECK_THROWS(measure_point_values(r, bots, {}, 3, 4, 42));
+}
+
+TEST(equalize_balance) {
+  BalanceConfig bc;
+  bc.evolve = small_config();
+  bc.evolve.init_size = 10;
+  bc.evolve.iterations = 10;
+  bc.outer_iterations = 4;
+  bc.patience = 10;
+  bc.value_samples = 60;
+  bc.tune = {{"range", 0.25, 1.5}, {"hp", 1, 10}, {"agi", 0.25, 1.5}};
+  auto dir = std::filesystem::temp_directory_path() / "mohny_test_equalize";
+  std::filesystem::remove_all(dir);
+  BalanceResult r = run_balance(bc, dir.string());
+  CHECK(!r.steps.empty());
+  CHECK(r.steps[0].values.samples == 60);
+  // 第 1 步依每點價值移動:價值低於平均的敏捷換算應調高
+  if (r.steps.size() > 1 && r.steps[0].values.value[kAgi] < r.steps[0].values.mean_value)
+    CHECK(r.steps[1].rules.per_point[kAgi] > r.steps[0].rules.per_point[kAgi]);
+  for (const auto& s : r.steps) CHECK(s.rules.per_point[kAtk] == 1.0);  // 攻擊力不在調整清單中
+  auto bal = json::Value::parse(read_text_file((dir / "balance.json").string()));
+  CHECK(bal.at("method").as_string() == "equalize");
+  CHECK(bal.find("point_values") && bal.find("unfixable"));
+  for (const auto& u : bal.at("unfixable").as_array()) CHECK(!u.at("reason").as_string().empty());
+  std::filesystem::remove_all(dir);
+  // equalize 只能調每點換算
+  CHECK_THROWS(balance_config_from_json(json::Value::parse(
+      R"({"evolve":{},"method":"equalize","tune":{"base_agi":[0,3]}})")));
+  CHECK_THROWS(balance_config_from_json(json::Value::parse(R"({"evolve":{},"tune":{"def":[0.1,2]}})")));
+  BalanceConfig d = balance_config_from_json(json::Value::parse(R"({"evolve":{}})"));
+  CHECK(d.method == "equalize");
+  CHECK(d.tune.size() == 3);  // range、hp、agi;攻擊力固定為單位
+}
+
+TEST(describe_archive_profiles_and_schools) {
+  EvoConfig c = small_config();
+  c.evolve_behavior = true;
+  c.iterations = 120;
+  RunResult r = run_map_elites(c);
+  ArchiveDescription a = describe_archive(r.archive, c, r.final_bots);
+  ArchiveDescription b = describe_archive(r.archive, c, r.final_bots);
+  CHECK(to_json(a).dump() == to_json(b).dump());  // 可重現
+  CHECK(a.elites.size() == static_cast<std::size_t>(r.archive.filled()));
+  std::size_t members = 0;
+  for (const auto& s : a.schools) {
+    members += s.members.size();
+    CHECK(!s.name.empty() && !s.summary.empty());
+    CHECK(s.representative > 0);
+  }
+  CHECK(members == a.elites.size());
+  const auto list = r.archive.elites();
+  for (std::size_t i = 0; i < a.elites.size(); ++i) {
+    CHECK(a.elites[i].elite_id == list[i]->id);
+    CHECK(a.elites[i].school >= 1 && a.elites[i].school <= static_cast<int>(a.schools.size()));
+    CHECK(a.elites[i].tags.size() >= 2);
+    CHECK(a.elites[i].description.find("對 bot 群勝率") != std::string::npos);
+  }
+  CHECK(!a.overview.empty());
 }
 
 int main(int argc, char** argv) {

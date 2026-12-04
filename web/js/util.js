@@ -233,3 +233,35 @@ export function inkOn(rgb) {
   const l = (0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2]) / 255;
   return l < 0.55 ? '#ffffff' : '#191919';
 }
+
+// ---- 每點價值(C++ point-values / 平衡結果的 point_values)
+export function pointValueItems(pv, rules) {
+  return statKeys(rules).filter((k) => pv.values[k] !== undefined)
+    .map((k) => ({ label: STAT_LABELS[k], value: pv.values[k], se: pv.stderr ? pv.stderr[k] : 0 }));
+}
+export function pointValueVerdict(pv, rules, tolerance) {
+  const items = statKeys(rules).filter((k) => pv.values[k] !== undefined).map((k) => [k, pv.values[k]]);
+  const hi = items.reduce((a, b) => (b[1] > a[1] ? b : a));
+  const lo = items.reduce((a, b) => (b[1] < a[1] ? b : a));
+  const ok = pv.gap <= tolerance;
+  return h('div', { class: 'small stack', style: { gap: '4px' } },
+    h('div', {}, ok
+      ? h('strong', { style: { color: '#006c10' } }, `✓ 各項每點價值相近(落差 ${(pv.gap * 100).toFixed(2)}%,容忍 ${(tolerance * 100).toFixed(1)}%)`)
+      : h('strong', { style: { color: 'var(--critical)' } }, `✕ 尚未平衡:落差 ${(pv.gap * 100).toFixed(2)}%(容忍 ${(tolerance * 100).toFixed(1)}%)`)),
+    ok ? '' : h('div', {}, `把 1 點從「${STAT_LABELS[lo[0]]}」移到「${STAT_LABELS[hi[0]]}」,勝率平均 +${(pv.gap * 100).toFixed(2)}%;所以演化會偏好堆${STAT_LABELS[hi[0]]}、避開${STAT_LABELS[lo[0]]}。`),
+    h('div', { class: 'muted' }, `抽樣 ${pv.samples} 個配點,平均勝率 ${pct(pv.mean_win_rate, 1)};線性模型解釋了 ${pct(pv.r2)} 的勝率差異,其餘來自項目間的交互作用(例如血量 × 攻擊力)與隨機性。`));
+}
+
+// 把平衡結果的換算套用為目前換算(之後的演化、Bot 設計、試玩都會使用);取消時回傳 null
+export async function applyBalanceRules(run, rules, ctx, label = '') {
+  if (!confirm('把這組換算套用為目前換算?之後的演化、Bot 設計與試玩都會改用它。')) return null;
+  const res = await guard(() => api('PUT', '/api/rules', { rules, source: { run: run.id, label: label || `平衡「${run.name}」的最佳結果` } }));
+  ctx.refreshInfo();
+  toast('已套用為目前換算');
+  return res;
+}
+
+// 標籤徽章
+export function tagBadges(tags) {
+  return h('span', { class: 'tags' }, (tags || []).map((t) => h('span', { class: 'tag' }, t)));
+}
